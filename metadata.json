@@ -1,0 +1,6 @@
+{
+  "name": "Mamun's EduCare",
+  "description": "Complete bilingual university admission preparation platform for Bangladeshi HSC students featuring personalized courses, verified admission hub, live countdowns, exam portal, AI admission assistant, and admin CMS.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,477 @@
+{
+  "entities": {
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Administrative role grant keyed by lowercased Google/Gmail address for Super Admin or Content Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "pattern": "^[a-z0-9._%+\\-]+@(gmail\\.com|googlemail\\.com)$"
+        },
+        "role": { "type": "string", "enum": ["super_admin", "content_admin"] },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "addedByEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated student profile and academic background for personalized recommendations.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "hscGroup": { "type": "string", "enum": ["science", "humanities", "business"] },
+        "hscYear": { "type": "string", "maxLength": 10 },
+        "sscYear": { "type": "string", "maxLength": 10 },
+        "sscGpa": { "type": "number" },
+        "hscGpa": { "type": "number" },
+        "educationBoard": { "type": "string", "maxLength": 60 },
+        "targetUniversities": { "type": "array" },
+        "preferredUnits": { "type": "array" },
+        "academicInterests": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "hscGroup", "hscYear", "createdAt", "updatedAt"]
+    },
+    "CourseCategory": {
+      "title": "CourseCategory",
+      "description": "Dynamic course category managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "nameBn": { "type": "string", "maxLength": 120 },
+        "displayOrder": { "type": "number" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "slug", "nameEn", "nameBn", "displayOrder", "isActive"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "University admission preparation course or batch.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 140 },
+        "titleEn": { "type": "string", "maxLength": 180 },
+        "titleBn": { "type": "string", "maxLength": 180 },
+        "descriptionEn": { "type": "string", "maxLength": 3000 },
+        "descriptionBn": { "type": "string", "maxLength": 3000 },
+        "university": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 80 },
+        "eligibleGroups": { "type": "array" },
+        "durationLabel": { "type": "string", "maxLength": 80 },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "originalPrice": { "type": "number" },
+        "discountedPrice": { "type": "number" },
+        "posterUrl": { "type": "string", "maxLength": 600 },
+        "thumbnailUrl": { "type": "string", "maxLength": 600 },
+        "curriculum": { "type": "array" },
+        "examSummary": { "type": "string", "maxLength": 600 },
+        "mentorshipInfo": { "type": "string", "maxLength": 600 },
+        "classSchedule": { "type": "string", "maxLength": 400 },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "enrolmentStatus": { "type": "string", "enum": ["open", "closed", "upcoming"] },
+        "isVisible": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "courseNotice": { "type": "string", "maxLength": 600 },
+        "faqs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "categoryId", "slug", "titleEn", "titleBn", "university", "unit", "eligibleGroups", "originalPrice", "discountedPrice", "enrolmentStatus", "isVisible", "isFeatured", "createdAt", "updatedAt"]
+    },
+    "Enrolment": {
+      "title": "Enrolment",
+      "description": "Student enrolment record keyed deterministically as {uid}_{courseId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended", "cancelled"] },
+        "progressPercent": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "courseId", "status", "progressPercent", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Course payment transaction awaiting or passing verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "enrolmentId": { "type": "string", "maxLength": 128 },
+        "transactionId": { "type": "string", "maxLength": 100 },
+        "method": { "type": "string", "enum": ["bkash_manual", "nagad_manual", "sslcommerz", "aamarpay"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "senderPhone": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["pending", "verified", "failed", "cancelled"] },
+        "adminNotes": { "type": "string", "maxLength": 500 },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "courseId", "enrolmentId", "transactionId", "method", "amount", "currency", "status", "createdAt", "updatedAt"]
+    },
+    "University": {
+      "title": "University",
+      "description": "Public university profile in the Admission Information Hub.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 100 },
+        "shortCode": { "type": "string", "maxLength": 20 },
+        "nameEn": { "type": "string", "maxLength": 160 },
+        "nameBn": { "type": "string", "maxLength": 160 },
+        "introEn": { "type": "string", "maxLength": 2000 },
+        "introBn": { "type": "string", "maxLength": 2000 },
+        "officialWebsiteUrl": { "type": "string", "maxLength": 400 },
+        "isVisible": { "type": "boolean" },
+        "displayOrder": { "type": "number" }
+      },
+      "required": ["id", "slug", "shortCode", "nameEn", "nameBn", "officialWebsiteUrl", "isVisible", "displayOrder"]
+    },
+    "AdmissionUnit": {
+      "title": "AdmissionUnit",
+      "description": "Verified university admission unit circular details, GPA rules, and marks distribution.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "universityId": { "type": "string", "maxLength": 128 },
+        "universityName": { "type": "string", "maxLength": 160 },
+        "academicSession": { "type": "string", "maxLength": 40 },
+        "unitNameEn": { "type": "string", "maxLength": 120 },
+        "unitNameBn": { "type": "string", "maxLength": 120 },
+        "eligibleGroups": { "type": "array" },
+        "minSscGpa": { "type": "number" },
+        "minHscGpa": { "type": "number" },
+        "minTotalGpa": { "type": "number" },
+        "subjectRequirements": { "type": "string", "maxLength": 1000 },
+        "applicationProcedure": { "type": "string", "maxLength": 1200 },
+        "applicationDeadline": { "type": "string", "maxLength": 80 },
+        "admitCardDate": { "type": "string", "maxLength": 80 },
+        "examDate": { "type": "string", "maxLength": 80 },
+        "examFormat": { "type": "string", "maxLength": 400 },
+        "marksDistribution": { "type": "string", "maxLength": 1000 },
+        "syllabusSummary": { "type": "string", "maxLength": 1200 },
+        "resultDate": { "type": "string", "maxLength": 80 },
+        "circularUrl": { "type": "string", "maxLength": 500 },
+        "officialApplyUrl": { "type": "string", "maxLength": 500 },
+        "lastVerifiedDate": { "type": "string", "maxLength": 40 },
+        "officialNotes": { "type": "string", "maxLength": 1200 },
+        "guidanceNotes": { "type": "string", "maxLength": 1200 },
+        "isVisible": { "type": "boolean" }
+      },
+      "required": ["id", "universityId", "academicSession", "unitNameEn", "unitNameBn", "eligibleGroups", "circularUrl", "lastVerifiedDate", "isVisible"]
+    },
+    "AdmissionEvent": {
+      "title": "AdmissionEvent",
+      "description": "Asia/Dhaka admission examination or deadline countdown entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "universityNameEn": { "type": "string", "maxLength": 140 },
+        "universityNameBn": { "type": "string", "maxLength": 140 },
+        "unitName": { "type": "string", "maxLength": 80 },
+        "eventType": { "type": "string", "enum": ["exam", "application_deadline", "admit_card", "result"] },
+        "eventIsoDhaka": { "type": "string", "maxLength": 60 },
+        "targetGroup": { "type": "string", "enum": ["all", "science", "humanities", "business"] },
+        "officialSourceUrl": { "type": "string", "maxLength": 400 },
+        "isFeatured": { "type": "boolean" },
+        "isVisible": { "type": "boolean" },
+        "isCompleted": { "type": "boolean" }
+      },
+      "required": ["id", "universityNameEn", "universityNameBn", "unitName", "eventType", "eventIsoDhaka", "isFeatured", "isVisible", "isCompleted"]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Centralized examination schedule and external Google Form / quiz link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "titleEn": { "type": "string", "maxLength": 180 },
+        "titleBn": { "type": "string", "maxLength": 180 },
+        "universityUnit": { "type": "string", "maxLength": 120 },
+        "targetGroup": { "type": "string", "enum": ["all", "science", "humanities", "business"] },
+        "examDate": { "type": "string", "maxLength": 40 },
+        "startTime": { "type": "string", "maxLength": 40 },
+        "durationMinutes": { "type": "number" },
+        "instructionsEn": { "type": "string", "maxLength": 1200 },
+        "instructionsBn": { "type": "string", "maxLength": 1200 },
+        "externalLink": { "type": "string", "maxLength": 500 },
+        "resultLink": { "type": "string", "maxLength": 500 },
+        "resultPublishDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["upcoming", "ongoing", "completed"] },
+        "isFree": { "type": "boolean" },
+        "isVisible": { "type": "boolean" }
+      },
+      "required": ["id", "courseId", "titleEn", "titleBn", "universityUnit", "targetGroup", "examDate", "startTime", "durationMinutes", "externalLink", "status", "isFree", "isVisible"]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Downloadable PDF notes and preparation resources (public metadata).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "titleEn": { "type": "string", "maxLength": 180 },
+        "titleBn": { "type": "string", "maxLength": 180 },
+        "materialType": { "type": "string", "enum": ["pdf", "notes", "guideline"] },
+        "targetGroup": { "type": "string", "enum": ["all", "science", "humanities", "business"] },
+        "universityTag": { "type": "string", "maxLength": 80 },
+        "publicUrl": { "type": "string", "maxLength": 500 },
+        "isFree": { "type": "boolean" },
+        "isVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "titleEn", "titleBn", "materialType", "targetGroup", "isFree", "isVisible", "createdAt"]
+    },
+    "MaterialSecret": {
+      "title": "MaterialSecret",
+      "description": "Protected download link for paid course study materials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "downloadUrl": { "type": "string", "maxLength": 600 },
+        "notesSummary": { "type": "string", "maxLength": 800 }
+      },
+      "required": ["id", "courseId", "downloadUrl"]
+    },
+    "Notice": {
+      "title": "Notice",
+      "description": "Official coaching or university admission announcement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "titleEn": { "type": "string", "maxLength": 200 },
+        "titleBn": { "type": "string", "maxLength": 200 },
+        "bodyEn": { "type": "string", "maxLength": 2500 },
+        "bodyBn": { "type": "string", "maxLength": 2500 },
+        "category": { "type": "string", "enum": ["admission", "course", "exam", "general"] },
+        "targetGroup": { "type": "string", "enum": ["all", "science", "humanities", "business"] },
+        "attachmentUrl": { "type": "string", "maxLength": 500 },
+        "isFeatured": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "publishedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "titleEn", "titleBn", "bodyEn", "bodyBn", "category", "targetGroup", "isFeatured", "isArchived", "publishedAt"]
+    },
+    "YoutubeVideo": {
+      "title": "YoutubeVideo",
+      "description": "Curated or synchronized educational video from @mamun-h8e1b.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "youtubeVideoId": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 220 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "publishedAt": { "type": "string", "maxLength": 40 },
+        "universityTag": { "type": "string", "maxLength": 80 },
+        "subjectTag": { "type": "string", "maxLength": 80 },
+        "targetGroup": { "type": "string", "enum": ["all", "science", "humanities", "business"] },
+        "isFeatured": { "type": "boolean" },
+        "isHidden": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["api_sync", "manual"] }
+      },
+      "required": ["id", "youtubeVideoId", "title", "thumbnailUrl", "publishedAt", "targetGroup", "isFeatured", "isHidden", "source"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-platform student notification for enrolments, exams, and notices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "titleEn": { "type": "string", "maxLength": 180 },
+        "titleBn": { "type": "string", "maxLength": 180 },
+        "messageEn": { "type": "string", "maxLength": 600 },
+        "messageBn": { "type": "string", "maxLength": 600 },
+        "type": { "type": "string", "enum": ["enrolment", "payment", "exam", "material", "admission"] },
+        "linkUrl": { "type": "string", "maxLength": 300 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "titleEn", "titleBn", "messageEn", "messageBn", "type", "isRead", "createdAt"]
+    },
+    "AiKnowledgeDoc": {
+      "title": "AiKnowledgeDoc",
+      "description": "Verified knowledge base document for AI Admission Assistant RAG.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["admission", "course", "faq", "website_guide"] },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 6000 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "content", "isActive", "updatedAt"]
+    },
+    "SiteSetting": {
+      "title": "SiteSetting",
+      "description": "Platform-wide configuration editable by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "supportPhone": { "type": "string", "maxLength": 40 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "facebookUrl": { "type": "string", "maxLength": 400 },
+        "bkashNumber": { "type": "string", "maxLength": 40 },
+        "nagadNumber": { "type": "string", "maxLength": 40 },
+        "paymentInstructionsEn": { "type": "string", "maxLength": 800 },
+        "paymentInstructionsBn": { "type": "string", "maxLength": 800 },
+        "heroHeadlineEn": { "type": "string", "maxLength": 220 },
+        "heroHeadlineBn": { "type": "string", "maxLength": 220 },
+        "heroSubheadlineEn": { "type": "string", "maxLength": 500 },
+        "heroSubheadlineBn": { "type": "string", "maxLength": 500 },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "instructorBioEn": { "type": "string", "maxLength": 1000 },
+        "instructorBioBn": { "type": "string", "maxLength": 1000 },
+        "instructorPhotoUrl": { "type": "string", "maxLength": 500 },
+        "aiSystemGuidance": { "type": "string", "maxLength": 1500 },
+        "aiDailyLimitPerUser": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "instructorName", "aiDailyLimitPerUser", "updatedAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Student enquiry submitted via the Contact page.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["new", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "subject", "message", "status", "createdAt"]
+    },
+    "AiSession": {
+      "title": "AiSession",
+      "description": "Saved AI Study Lab session (chat, doc analysis, deep research, voice, translation, semantic match) owned by a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["chat", "doc_analysis", "deep_research", "voice", "translate", "semantic_search"] },
+        "title": { "type": "string", "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 10000 },
+        "model": { "type": "string", "maxLength": 80 },
+        "metadataJson": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "mode", "title", "summary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminEmail}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Gmail-keyed admin role grants (super_admin, content_admin)."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Student accounts and academic profiles (strictly owner/admin isolated)."
+    },
+    "/users/{uid}/ai_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AiSession" },
+      "description": "Student-owned saved AI Study Lab notes, transcripts, and research reports."
+    },
+    "/course_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CourseCategory" },
+      "description": "Course categories."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Admission preparation courses."
+    },
+    "/enrolments/{enrolmentId}": {
+      "schema": { "$ref": "#/entities/Enrolment" },
+      "description": "Student course enrolments keyed as {uid}_{courseId}."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Payment records for manual bKash/Nagad and online gateways."
+    },
+    "/universities/{universityId}": {
+      "schema": { "$ref": "#/entities/University" },
+      "description": "Public universities in Admission Hub."
+    },
+    "/admission_units/{unitId}": {
+      "schema": { "$ref": "#/entities/AdmissionUnit" },
+      "description": "Verified admission units and circulars."
+    },
+    "/admission_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AdmissionEvent" },
+      "description": "Countdown events in Asia/Dhaka."
+    },
+    "/examinations/{examId}": {
+      "schema": { "$ref": "#/entities/Examination" },
+      "description": "Exam schedules and external links."
+    },
+    "/study_materials/{materialId}": {
+      "schema": { "$ref": "#/entities/StudyMaterial" },
+      "description": "Study material metadata and public links."
+    },
+    "/material_secrets/{materialId}": {
+      "schema": { "$ref": "#/entities/MaterialSecret" },
+      "description": "Gated download links for enrolled students."
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/Notice" },
+      "description": "Admission and course notices."
+    },
+    "/youtube_videos/{videoId}": {
+      "schema": { "$ref": "#/entities/YoutubeVideo" },
+      "description": "Synchronized or manually curated YouTube videos."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-platform user and broadcast notifications."
+    },
+    "/ai_knowledge_docs/{docId}": {
+      "schema": { "$ref": "#/entities/AiKnowledgeDoc" },
+      "description": "Verified documents used to ground AI Assistant responses."
+    },
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSetting" },
+      "description": "Publicly readable, admin-editable platform configuration."
+    },
+    "/contact_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Enquiries submitted from the contact form."
+    }
+  }
+}
