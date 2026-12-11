@@ -28,7 +28,7 @@ export default defineConfig(() => {
         },
       },
     ],
-    base: '/Mamun-s-Educare-/',
+   base: '/',
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
