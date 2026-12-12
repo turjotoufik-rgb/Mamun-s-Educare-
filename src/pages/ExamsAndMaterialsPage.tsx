@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { Calendar, Clock, ExternalLink, FileText, Lock, Search, Unlock } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
-import { db } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { safeExternalUrl } from '../lib/i18n';
 
 export function ExamsAndMaterialsPage({ initialTab = 'exams' }: { initialTab?: 'exams' | 'materials' }) {
@@ -86,8 +85,8 @@ export function ExamsAndMaterialsPage({ initialTab = 'exams' }: { initialTab?: '
 
     setOpeningId(materialId);
     try {
-      const snap = await getDoc(doc(db, 'material_secrets', materialId));
-      const safeSecret = snap.exists() ? safeExternalUrl(snap.data().downloadUrl) : undefined;
+      const data = await apiFetch<{ downloadUrl?: string }>(`/api/materials/${encodeURIComponent(materialId)}/secret`);
+      const safeSecret = safeExternalUrl(data.downloadUrl);
       if (safeSecret) {
         window.open(safeSecret, '_blank', 'noopener,noreferrer');
       } else if (safePublic) {
@@ -95,8 +94,8 @@ export function ExamsAndMaterialsPage({ initialTab = 'exams' }: { initialTab?: '
       } else {
         showToast(locale === 'bn' ? 'ডাউনলোড লিংক এখনো যুক্ত করা হয়নি।' : 'Download URL not yet attached by Admin.', 'error');
       }
-    } catch {
-      showToast(locale === 'bn' ? 'ফাইল অ্যাক্সেস করতে সমস্যা হয়েছে।' : 'Unable to access gated resource.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : locale === 'bn' ? 'ফাইল অ্যাক্সেস করতে সমস্যা হয়েছে।' : 'Unable to access gated resource.', 'error');
     } finally {
       setOpeningId(null);
     }

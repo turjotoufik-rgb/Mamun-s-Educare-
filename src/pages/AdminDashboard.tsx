@@ -19,23 +19,14 @@ import {
   X,
   Youtube,
 } from 'lucide-react';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  writeBatch,
-} from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { formatCurrencyBdt, GROUP_LABELS } from '../lib/i18n';
 import type {
   AdminRole,
   ContactMessage,
   Course,
+  Enrolment,
   HscGroup,
   Payment,
   UserProfile,
@@ -58,20 +49,16 @@ export function AdminDashboard() {
     user,
     adminRole,
     adminVerifiedServerSide,
-    signInWithGoogle,
+    openAuthModal,
     logout,
-    getIdToken,
+    refreshCatalog,
     courses,
     categories,
-    payments,
-    enrolments,
     examinations,
     universities,
-    admissionUnits,
     admissionEvents,
     youtubeVideos,
     notices,
-    studyMaterials,
     aiKnowledgeDocs,
     siteSettings,
     seedStarterCatalog,
@@ -82,14 +69,17 @@ export function AdminDashboard() {
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [students, setStudents] = useState<UserProfile[]>([]);
+  const [adminEnrolments, setAdminEnrolments] = useState<Enrolment[]>([]);
+  const [adminPayments, setAdminPayments] = useState<Payment[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
   const [studentGroupFilter, setStudentGroupFilter] = useState<'all' | HscGroup>('all');
   const [contactMessages, setContactMessages] = useState<ContactMessage[]>([]);
-  const [adminRoles, setAdminRoles] = useState<AdminRole[]>([]);
+  const [adminRoles, setAdminRoles] = useState<Array<AdminRole & { inviteCode?: string }>>([]);
   const [whitelistLoading, setWhitelistLoading] = useState(false);
   const [whitelistSaving, setWhitelistSaving] = useState(false);
   const [revokingEmail, setRevokingEmail] = useState<string | null>(null);
   const [whitelistError, setWhitelistError] = useState<string | null>(null);
+  const [latestInviteNotice, setLatestInviteNotice] = useState<{ email: string; code: string } | null>(null);
 
   // Course form state
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
@@ -241,70 +231,67 @@ export function AdminDashboard() {
     role: 'content_admin' as 'content_admin' | 'super_admin',
   });
 
+  const loadAdminDashboardData = async () => {
+    if (!user || !adminRole) return;
+    try {
+      const data = await apiFetch<{
+        students: UserProfile[];
+        enrolments: Enrolment[];
+        payments: Payment[];
+        contactMessages: ContactMessage[];
+        admins: Array<AdminRole & { inviteCode?: string }>;
+      }>('/api/admin/dashboard-data');
+      setStudents(Array.isArray(data.students) ? data.students : []);
+      setAdminEnrolments(Array.isArray(data.enrolments) ? data.enrolments : []);
+      setAdminPayments(Array.isArray(data.payments) ? data.payments : []);
+      setContactMessages(Array.isArray(data.contactMessages) ? data.contactMessages : []);
+      if (Array.isArray(data.admins)) {
+        setAdminRoles(data.admins.filter((a) => a.email !== 'turjotoufik@gmail.com'));
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load admin records.', 'error');
+    }
+  };
+
   const refreshServerWhitelist = async () => {
     if (adminRole !== 'super_admin') return;
     setWhitelistLoading(true);
     try {
-      const token = await getIdToken();
-      if (!token) return;
-      const resp = await fetch('/api/admin/whitelist', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          whitelist?: Array<{
-            email: string;
-            role: 'super_admin' | 'content_admin';
-            fullName?: string;
-            addedByEmail?: string;
-            isDefaultOwner?: boolean;
-          }>;
-        };
-        if (Array.isArray(data.whitelist)) {
-          const nonOwners = data.whitelist
-            .filter((item) => !item.isDefaultOwner && item.email !== 'turjotoufik@gmail.com')
-            .map((item) => ({
-              email: item.email,
-              role: item.role,
-              fullName: item.fullName || '',
-              addedByEmail: item.addedByEmail,
-            }));
-          setAdminRoles(nonOwners);
-        }
+      const data = await apiFetch<{
+        whitelist?: Array<{
+          email: string;
+          role: 'super_admin' | 'content_admin';
+          fullName?: string;
+          addedByEmail?: string;
+          inviteCode?: string;
+          isDefaultOwner?: boolean;
+        }>;
+      }>('/api/admin/whitelist');
+      if (Array.isArray(data.whitelist)) {
+        const nonOwners = data.whitelist
+          .filter((item) => !item.isDefaultOwner && item.email !== 'turjotoufik@gmail.com')
+          .map((item) => ({
+            email: item.email,
+            role: item.role,
+            fullName: item.fullName || '',
+            addedByEmail: item.addedByEmail,
+            inviteCode: item.inviteCode,
+          }));
+        setAdminRoles(nonOwners);
       }
     } catch {
-      // Firestore onSnapshot remains active as fallback
+      // Ignore transient whitelist refresh error
     } finally {
       setWhitelistLoading(false);
     }
   };
 
   useEffect(() => {
-    if (!user?.emailVerified || !adminRole) return;
-    const unsubUsers = onSnapshot(
-      collection(db, 'users'),
-      (snap) => setStudents(snap.docs.map((d) => d.data() as UserProfile)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-    );
-    const unsubContacts = onSnapshot(
-      collection(db, 'contact_messages'),
-      (snap) => setContactMessages(snap.docs.map((d) => d.data() as ContactMessage)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'contact_messages')
-    );
-    let unsubAdmins = () => {};
+    if (!user || !adminRole) return;
+    loadAdminDashboardData();
     if (adminRole === 'super_admin') {
-      unsubAdmins = onSnapshot(
-        collection(db, 'admins'),
-        (snap) => setAdminRoles(snap.docs.map((d) => d.data() as AdminRole)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'admins')
-      );
       refreshServerWhitelist();
     }
-    return () => {
-      unsubUsers();
-      unsubContacts();
-      unsubAdmins();
-    };
   }, [user, adminRole]);
 
   if (!user) {
@@ -315,9 +302,18 @@ export function AdminDashboard() {
         <p className="text-sm text-slate-600">
           Only the default Super Admin or Gmail addresses whitelisted by the Super Admin can access this area.
         </p>
-        <div className="flex items-center justify-center gap-3">
-          <button onClick={signInWithGoogle} className="px-6 py-2.5 bg-navy-900 text-white text-sm font-semibold rounded-xl cursor-pointer">
-            Sign In with Google
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            onClick={() => openAuthModal('login')}
+            className="px-6 py-2.5 bg-navy-900 text-white text-sm font-semibold rounded-xl cursor-pointer"
+          >
+            Sign In
+          </button>
+          <button
+            onClick={() => openAuthModal('super_admin')}
+            className="px-5 py-2.5 bg-gold-400 hover:bg-amber-300 text-navy-950 text-sm font-semibold rounded-xl cursor-pointer"
+          >
+            First-Time Owner Setup
           </button>
           <button onClick={() => navigate('home')} className="px-5 py-2.5 bg-slate-100 text-slate-800 text-sm font-semibold rounded-xl cursor-pointer">
             Back to Home
@@ -335,17 +331,17 @@ export function AdminDashboard() {
         <p className="text-sm text-slate-600">
           {!user.emailVerified
             ? `Your email (${user.email}) is not verified.`
-            : `Your Gmail address (${user.email}) is not on the server administrator whitelist. Contact the Super Admin to authorize your Gmail address.`}
+            : `Your email (${user.email}) is not on the server administrator whitelist. Contact the Super Admin to authorize your Gmail address.`}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <button
             onClick={async () => {
               await logout();
-              await signInWithGoogle();
+              openAuthModal('login');
             }}
             className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold rounded-xl cursor-pointer"
           >
-            Switch Google Account
+            Switch Account
           </button>
           <button onClick={() => navigate('home')} className="px-5 py-2.5 bg-navy-900 text-white text-sm font-semibold rounded-xl cursor-pointer">
             Return to Homepage
@@ -355,10 +351,10 @@ export function AdminDashboard() {
     );
   }
 
-  const verifiedRevenue = payments
+  const verifiedRevenue = adminPayments
     .filter((p) => p.status === 'verified')
     .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-  const pendingPayments = payments.filter((p) => p.status === 'pending');
+  const pendingPayments = adminPayments.filter((p) => p.status === 'pending');
 
   const handleVerifyPayment = async (payment: Payment, approve: boolean) => {
     const confirmText = approve
@@ -367,50 +363,21 @@ export function AdminDashboard() {
     if (!window.confirm(confirmText)) return;
 
     try {
-      const batch = writeBatch(db);
-      const now = serverTimestamp();
-
-      batch.update(doc(db, 'payments', payment.id), {
-        status: approve ? 'verified' : 'failed',
-        verifiedByUid: user.uid,
-        adminNotes: approve ? 'Verified by Admin' : 'Transaction could not be matched',
-        updatedAt: now,
+      await apiFetch(`/api/admin/payments/${encodeURIComponent(payment.id)}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ approve }),
       });
-
-      batch.update(doc(db, 'enrolments', payment.enrolmentId), {
-        status: approve ? 'active' : 'cancelled',
-        updatedAt: now,
-      });
-
-      const notifId = `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: payment.userId,
-        titleEn: approve ? 'Course Enrolment Activated' : 'Payment Verification Issue',
-        titleBn: approve ? 'কোর্স ভর্তি সফলভাবে সক্রিয় হয়েছে' : 'পেমেন্ট যাচাই সম্পন্ন হয়নি',
-        messageEn: approve
-          ? `Your payment (${payment.transactionId}) for ${payment.courseTitle} has been verified.`
-          : `Payment (${payment.transactionId}) for ${payment.courseTitle} could not be verified. Please contact support.`,
-        messageBn: approve
-          ? `${payment.courseTitle} কোর্সের পেমেন্ট (${payment.transactionId}) যাচাই সম্পন্ন হয়েছে। এখন সকল রিসোর্স আনলক আছে।`
-          : `${payment.courseTitle} কোর্সের পেমেন্ট (${payment.transactionId}) যাচাই করা যায়নি। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।`,
-        type: 'payment',
-        linkUrl: '/dashboard',
-        isRead: false,
-        createdAt: now,
-      });
-
-      await batch.commit();
+      await loadAdminDashboardData();
       showToast(approve ? 'Payment verified and enrolment activated!' : 'Payment marked as failed.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `payments/${payment.id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to verify payment.', 'error');
     }
   };
 
   const exportPaymentsCsv = () => {
     const rows = [
       ['PaymentID', 'Student', 'Email', 'Course', 'Method', 'TrxID', 'SenderPhone', 'AmountBDT', 'Status'],
-      ...payments.map((p) => [
+      ...adminPayments.map((p) => [
         p.id,
         p.studentName || '',
         p.studentEmail || '',
@@ -435,40 +402,30 @@ export function AdminDashboard() {
   const saveCourse = async (e: React.FormEvent) => {
     e.preventDefault();
     const id = editingCourseId || `course_${Date.now()}`;
-    const slug = (courseForm.titleEn || id)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '');
-    const now = serverTimestamp();
-    const existingCourse = courses.find((c) => c.id === id);
-
     try {
-      await setDoc(doc(db, 'courses', id), {
-        id,
-        categoryId: courseForm.categoryId,
-        slug: existingCourse?.slug || slug,
-        titleEn: courseForm.titleEn.trim(),
-        titleBn: courseForm.titleBn.trim() || courseForm.titleEn.trim(),
-        descriptionEn: courseForm.descriptionEn.trim(),
-        descriptionBn: courseForm.descriptionBn.trim() || courseForm.descriptionEn.trim(),
-        university: courseForm.university.trim(),
-        unit: courseForm.unit.trim(),
-        eligibleGroups: courseForm.eligibleGroups.length ? courseForm.eligibleGroups : ['humanities'],
-        durationLabel: courseForm.durationLabel.trim(),
-        originalPrice: Number(courseForm.originalPrice) || 0,
-        discountedPrice: Number(courseForm.discountedPrice) || 0,
-        posterUrl: courseForm.posterUrl.trim() || existingCourse?.posterUrl || '',
-        thumbnailUrl: courseForm.posterUrl.trim() || existingCourse?.thumbnailUrl || '',
-        classSchedule: courseForm.classSchedule.trim(),
-        instructorName: siteSettings.instructorName,
-        enrolmentStatus: courseForm.enrolmentStatus,
-        isVisible: courseForm.isVisible,
-        isFeatured: courseForm.isFeatured,
-        curriculum: existingCourse?.curriculum || ['Full Admission Syllabus Coverage', 'Weekly Model Tests'],
-        faqs: existingCourse?.faqs || [],
-        createdAt: existingCourse?.createdAt || now,
-        updatedAt: now,
+      await apiFetch('/api/admin/courses', {
+        method: 'POST',
+        body: JSON.stringify({
+          id,
+          categoryId: courseForm.categoryId,
+          titleEn: courseForm.titleEn.trim(),
+          titleBn: courseForm.titleBn.trim() || courseForm.titleEn.trim(),
+          descriptionEn: courseForm.descriptionEn.trim(),
+          descriptionBn: courseForm.descriptionBn.trim() || courseForm.descriptionEn.trim(),
+          university: courseForm.university.trim(),
+          unit: courseForm.unit.trim(),
+          durationLabel: courseForm.durationLabel.trim(),
+          originalPrice: Number(courseForm.originalPrice) || 0,
+          discountedPrice: Number(courseForm.discountedPrice) || 0,
+          posterUrl: courseForm.posterUrl.trim(),
+          classSchedule: courseForm.classSchedule.trim(),
+          instructorName: siteSettings.instructorName,
+          enrolmentStatus: courseForm.enrolmentStatus,
+          isVisible: courseForm.isVisible,
+          isFeatured: courseForm.isFeatured,
+        }),
       });
+      await refreshCatalog();
       setEditingCourseId(null);
       setCourseForm({
         titleEn: '',
@@ -490,7 +447,7 @@ export function AdminDashboard() {
       });
       showToast(editingCourseId ? 'Course updated!' : 'New course created!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `courses/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to save course.', 'error');
     }
   };
 
@@ -518,226 +475,227 @@ export function AdminDashboard() {
 
   const deleteItem = async (col: string, id: string, label: string) => {
     if (!window.confirm(`Delete "${label}"? This action cannot be undone.`)) return;
+    const routeMap: Record<string, string> = {
+      courses: 'courses',
+      examinations: 'exams',
+      admission_events: 'events',
+      admission_units: 'units',
+      notices: 'notices',
+      youtube_videos: 'videos',
+      study_materials: 'materials',
+      ai_knowledge_docs: 'ai-docs',
+    };
+    const resource = routeMap[col];
+    if (!resource) return;
     try {
-      await deleteDoc(doc(db, col, id));
+      await apiFetch(`/api/admin/${resource}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await refreshCatalog();
       showToast('Deleted successfully.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `${col}/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to delete item.', 'error');
     }
   };
 
   const addExam = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `exam_${Date.now()}`;
     try {
-      await setDoc(doc(db, 'examinations', id), {
-        id,
-        courseId: examForm.courseId,
-        titleEn: examForm.titleEn.trim(),
-        titleBn: examForm.titleBn.trim() || examForm.titleEn.trim(),
-        universityUnit: examForm.universityUnit.trim(),
-        targetGroup: examForm.targetGroup,
-        examDate: examForm.examDate,
-        startTime: examForm.startTime,
-        durationMinutes: Number(examForm.durationMinutes) || 45,
-        externalLink: examForm.externalLink.trim(),
-        resultLink: examForm.resultLink.trim(),
-        status: examForm.status,
-        isFree: examForm.isFree,
-        isVisible: true,
+      await apiFetch('/api/admin/exams', {
+        method: 'POST',
+        body: JSON.stringify({
+          courseId: examForm.courseId,
+          titleEn: examForm.titleEn.trim(),
+          titleBn: examForm.titleBn.trim() || examForm.titleEn.trim(),
+          universityUnit: examForm.universityUnit.trim(),
+          targetGroup: examForm.targetGroup,
+          examDate: examForm.examDate,
+          startTime: examForm.startTime,
+          durationMinutes: Number(examForm.durationMinutes) || 45,
+          externalLink: examForm.externalLink.trim(),
+          resultLink: examForm.resultLink.trim(),
+          status: examForm.status,
+          isFree: examForm.isFree,
+        }),
       });
+      await refreshCatalog();
       setExamForm({ ...examForm, titleEn: '', titleBn: '', externalLink: '', resultLink: '' });
       showToast('Examination published!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `examinations/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to publish examination.', 'error');
     }
   };
 
   const addCountdownEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `evt_${Date.now()}`;
     try {
-      await setDoc(doc(db, 'admission_events', id), {
-        id,
-        universityNameEn: eventForm.universityNameEn.trim(),
-        universityNameBn: eventForm.universityNameBn.trim() || eventForm.universityNameEn.trim(),
-        unitName: eventForm.unitName.trim(),
-        eventType: eventForm.eventType,
-        eventIsoDhaka: eventForm.eventIsoDhaka.trim(),
-        targetGroup: eventForm.targetGroup,
-        officialSourceUrl: eventForm.officialSourceUrl.trim(),
-        isFeatured: true,
-        isVisible: true,
-        isCompleted: false,
+      await apiFetch('/api/admin/events', {
+        method: 'POST',
+        body: JSON.stringify({
+          universityNameEn: eventForm.universityNameEn.trim(),
+          universityNameBn: eventForm.universityNameBn.trim() || eventForm.universityNameEn.trim(),
+          unitName: eventForm.unitName.trim(),
+          eventType: eventForm.eventType,
+          eventIsoDhaka: eventForm.eventIsoDhaka.trim(),
+          targetGroup: eventForm.targetGroup,
+          officialSourceUrl: eventForm.officialSourceUrl.trim(),
+        }),
       });
+      await refreshCatalog();
       setEventForm({ ...eventForm, universityNameEn: '', universityNameBn: '', unitName: '' });
       showToast('Countdown event added!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `admission_events/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to add countdown event.', 'error');
     }
   };
 
   const addAdmissionUnit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `unit_${Date.now()}`;
     const uni = universities.find((u) => u.id === unitForm.universityId);
     try {
-      await setDoc(doc(db, 'admission_units', id), {
-        id,
-        universityId: unitForm.universityId,
-        universityName: uni ? `${uni.nameEn} (${uni.shortCode})` : unitForm.universityName,
-        academicSession: unitForm.academicSession,
-        unitNameEn: unitForm.unitNameEn.trim(),
-        unitNameBn: unitForm.unitNameBn.trim() || unitForm.unitNameEn.trim(),
-        eligibleGroups: ['humanities'],
-        minSscGpa: parseFloat(unitForm.minSscGpa) || 0,
-        minHscGpa: parseFloat(unitForm.minHscGpa) || 0,
-        minTotalGpa: parseFloat(unitForm.minTotalGpa) || 0,
-        examFormat: unitForm.examFormat.trim(),
-        marksDistribution: unitForm.marksDistribution.trim(),
-        circularUrl: unitForm.circularUrl.trim(),
-        lastVerifiedDate: unitForm.lastVerifiedDate,
-        isVisible: true,
+      await apiFetch('/api/admin/units', {
+        method: 'POST',
+        body: JSON.stringify({
+          universityId: unitForm.universityId,
+          universityName: uni ? `${uni.nameEn} (${uni.shortCode})` : unitForm.universityName,
+          academicSession: unitForm.academicSession,
+          unitNameEn: unitForm.unitNameEn.trim(),
+          unitNameBn: unitForm.unitNameBn.trim() || unitForm.unitNameEn.trim(),
+          minSscGpa: parseFloat(unitForm.minSscGpa) || 0,
+          minHscGpa: parseFloat(unitForm.minHscGpa) || 0,
+          minTotalGpa: parseFloat(unitForm.minTotalGpa) || 0,
+          examFormat: unitForm.examFormat.trim(),
+          marksDistribution: unitForm.marksDistribution.trim(),
+          circularUrl: unitForm.circularUrl.trim(),
+          lastVerifiedDate: unitForm.lastVerifiedDate,
+        }),
       });
+      await refreshCatalog();
       setUnitForm({ ...unitForm, unitNameEn: '', unitNameBn: '', examFormat: '', marksDistribution: '' });
       showToast('Admission unit saved!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `admission_units/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to save admission unit.', 'error');
     }
   };
 
   const addNotice = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `notice_${Date.now()}`;
     try {
-      await setDoc(doc(db, 'notices', id), {
-        id,
-        titleEn: noticeForm.titleEn.trim(),
-        titleBn: noticeForm.titleBn.trim() || noticeForm.titleEn.trim(),
-        bodyEn: noticeForm.bodyEn.trim(),
-        bodyBn: noticeForm.bodyBn.trim() || noticeForm.bodyEn.trim(),
-        category: noticeForm.category,
-        targetGroup: noticeForm.targetGroup,
-        attachmentUrl: noticeForm.attachmentUrl.trim(),
-        isFeatured: noticeForm.isFeatured,
-        isArchived: false,
-        publishedAt: serverTimestamp(),
+      await apiFetch('/api/admin/notices', {
+        method: 'POST',
+        body: JSON.stringify({
+          titleEn: noticeForm.titleEn.trim(),
+          titleBn: noticeForm.titleBn.trim() || noticeForm.titleEn.trim(),
+          bodyEn: noticeForm.bodyEn.trim(),
+          bodyBn: noticeForm.bodyBn.trim() || noticeForm.bodyEn.trim(),
+          category: noticeForm.category,
+          targetGroup: noticeForm.targetGroup,
+          attachmentUrl: noticeForm.attachmentUrl.trim(),
+          isFeatured: noticeForm.isFeatured,
+        }),
       });
+      await refreshCatalog();
       setNoticeForm({ ...noticeForm, titleEn: '', titleBn: '', bodyEn: '', bodyBn: '', attachmentUrl: '' });
       showToast('Notice published!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `notices/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to publish notice.', 'error');
     }
   };
 
   const addManualVideo = async (e: React.FormEvent) => {
     e.preventDefault();
-    let vidId = videoUrlInput.trim();
-    const match = vidId.match(/(?:v=|youtu\.be\/|embed\/)([a-zA-Z0-9_-]{11})/);
-    if (match) vidId = match[1];
-    if (!vidId) return;
-
-    const id = `vid_${vidId}_${Date.now().toString().slice(-4)}`;
+    if (!videoUrlInput.trim()) return;
     try {
-      await setDoc(doc(db, 'youtube_videos', id), {
-        id,
-        youtubeVideoId: vidId,
-        title: videoTitleInput.trim(),
-        thumbnailUrl: `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg`,
-        publishedAt: new Date().toISOString().slice(0, 10),
-        universityTag: videoUniTag.trim(),
-        targetGroup: videoGroup,
-        isFeatured: true,
-        isHidden: false,
-        source: 'manual',
+      await apiFetch('/api/admin/videos', {
+        method: 'POST',
+        body: JSON.stringify({
+          youtubeVideoId: videoUrlInput.trim(),
+          title: videoTitleInput.trim(),
+          universityTag: videoUniTag.trim(),
+          targetGroup: videoGroup,
+        }),
       });
+      await refreshCatalog();
       setVideoUrlInput('');
       setVideoTitleInput('');
       showToast('YouTube video added!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `youtube_videos/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to add video.', 'error');
     }
   };
 
   const addStudyMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `mat_${Date.now()}`;
     try {
-      await setDoc(doc(db, 'study_materials', id), {
-        id,
-        courseId: matForm.courseId,
-        titleEn: matForm.titleEn.trim(),
-        titleBn: matForm.titleBn.trim() || matForm.titleEn.trim(),
-        materialType: matForm.materialType,
-        targetGroup: matForm.targetGroup,
-        universityTag: matForm.universityTag.trim(),
-        publicUrl: matForm.isFree ? matForm.downloadUrl.trim() : '',
-        isFree: matForm.isFree,
-        isVisible: true,
-        createdAt: serverTimestamp(),
-      });
-      if (!matForm.isFree && matForm.downloadUrl.trim()) {
-        await setDoc(doc(db, 'material_secrets', id), {
-          id,
+      await apiFetch('/api/admin/materials', {
+        method: 'POST',
+        body: JSON.stringify({
           courseId: matForm.courseId,
+          titleEn: matForm.titleEn.trim(),
+          titleBn: matForm.titleBn.trim() || matForm.titleEn.trim(),
+          materialType: matForm.materialType,
+          targetGroup: matForm.targetGroup,
+          universityTag: matForm.universityTag.trim(),
           downloadUrl: matForm.downloadUrl.trim(),
-        });
-      }
+          isFree: matForm.isFree,
+        }),
+      });
+      await refreshCatalog();
       setMatForm({ ...matForm, titleEn: '', titleBn: '', downloadUrl: '' });
       showToast('Study material saved!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `study_materials/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to save study material.', 'error');
     }
   };
 
   const saveSiteSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await setDoc(doc(db, 'site_settings', 'default'), {
-        id: 'default',
-        supportPhone: settingsForm.supportPhone.trim(),
-        whatsappNumber: settingsForm.whatsappNumber.trim(),
-        contactEmail: settingsForm.contactEmail.trim(),
-        facebookUrl: settingsForm.facebookUrl.trim(),
-        bkashNumber: settingsForm.bkashNumber.trim(),
-        nagadNumber: settingsForm.nagadNumber.trim(),
-        paymentInstructionsEn: settingsForm.paymentInstructionsEn.trim(),
-        paymentInstructionsBn: settingsForm.paymentInstructionsBn.trim(),
-        heroHeadlineEn: settingsForm.heroHeadlineEn.trim(),
-        heroHeadlineBn: settingsForm.heroHeadlineBn.trim(),
-        heroSubheadlineEn: siteSettings.heroSubheadlineEn || '',
-        heroSubheadlineBn: siteSettings.heroSubheadlineBn || '',
-        instructorName: settingsForm.instructorName.trim() || 'Mamun Sir',
-        instructorBioEn: settingsForm.instructorBioEn.trim(),
-        instructorBioBn: settingsForm.instructorBioBn.trim(),
-        instructorPhotoUrl: settingsForm.instructorPhotoUrl.trim(),
-        aiSystemGuidance: settingsForm.aiSystemGuidance.trim(),
-        aiDailyLimitPerUser: Math.max(1, Number(settingsForm.aiDailyLimitPerUser) || 25),
-        updatedAt: serverTimestamp(),
+      await apiFetch('/api/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          supportPhone: settingsForm.supportPhone.trim(),
+          whatsappNumber: settingsForm.whatsappNumber.trim(),
+          contactEmail: settingsForm.contactEmail.trim(),
+          facebookUrl: settingsForm.facebookUrl.trim(),
+          bkashNumber: settingsForm.bkashNumber.trim(),
+          nagadNumber: settingsForm.nagadNumber.trim(),
+          paymentInstructionsEn: settingsForm.paymentInstructionsEn.trim(),
+          paymentInstructionsBn: settingsForm.paymentInstructionsBn.trim(),
+          heroHeadlineEn: settingsForm.heroHeadlineEn.trim(),
+          heroHeadlineBn: settingsForm.heroHeadlineBn.trim(),
+          heroSubheadlineEn: siteSettings.heroSubheadlineEn || '',
+          heroSubheadlineBn: siteSettings.heroSubheadlineBn || '',
+          instructorName: settingsForm.instructorName.trim() || 'Mamun Sir',
+          instructorBioEn: settingsForm.instructorBioEn.trim(),
+          instructorBioBn: settingsForm.instructorBioBn.trim(),
+          instructorPhotoUrl: settingsForm.instructorPhotoUrl.trim(),
+          aiSystemGuidance: settingsForm.aiSystemGuidance.trim(),
+          aiDailyLimitPerUser: Math.max(1, Number(settingsForm.aiDailyLimitPerUser) || 25),
+        }),
       });
+      await refreshCatalog();
       showToast('Platform settings saved!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'site_settings/default');
+      showToast(err instanceof Error ? err.message : 'Failed to save site settings.', 'error');
     }
   };
 
   const addAiKnowledgeDoc = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `aidoc_${Date.now()}`;
     try {
-      await setDoc(doc(db, 'ai_knowledge_docs', id), {
-        id,
-        title: aiDocForm.title.trim(),
-        category: aiDocForm.category,
-        sourceUrl: aiDocForm.sourceUrl.trim(),
-        content: aiDocForm.content.trim(),
-        isActive: true,
-        updatedAt: serverTimestamp(),
+      await apiFetch('/api/admin/ai-docs', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: aiDocForm.title.trim(),
+          category: aiDocForm.category,
+          sourceUrl: aiDocForm.sourceUrl.trim(),
+          content: aiDocForm.content.trim(),
+        }),
       });
+      await refreshCatalog();
       setAiDocForm({ title: '', category: 'admission', sourceUrl: '', content: '' });
       showToast('AI knowledge document saved!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `ai_knowledge_docs/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to save AI document.', 'error');
     }
   };
 
@@ -745,6 +703,7 @@ export function AdminDashboard() {
     e.preventDefault();
     if (adminRole !== 'super_admin') return;
     setWhitelistError(null);
+    setLatestInviteNotice(null);
 
     const normalizedEmail = roleForm.email.trim().toLowerCase();
     const gmailPattern = /^[a-z0-9._%+-]+@(gmail\.com|googlemail\.com)$/;
@@ -763,38 +722,25 @@ export function AdminDashboard() {
 
     setWhitelistSaving(true);
     try {
-      const token = await getIdToken();
-      if (!token) {
-        throw new Error('Authentication session expired. Please sign in again.');
-      }
-
-      const resp = await fetch('/api/admin/whitelist', {
+      const data = await apiFetch<{
+        inviteCode?: string;
+        userAlreadyRegistered?: boolean;
+        whitelist?: Array<{
+          email: string;
+          role: 'super_admin' | 'content_admin';
+          fullName?: string;
+          addedByEmail?: string;
+          inviteCode?: string;
+          isDefaultOwner?: boolean;
+        }>;
+      }>('/api/admin/whitelist', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
         body: JSON.stringify({
           email: normalizedEmail,
           fullName: roleForm.fullName.trim(),
           role: roleForm.role,
         }),
       });
-
-      const data = (await resp.json().catch(() => ({}))) as {
-        error?: string;
-        whitelist?: Array<{
-          email: string;
-          role: 'super_admin' | 'content_admin';
-          fullName?: string;
-          addedByEmail?: string;
-          isDefaultOwner?: boolean;
-        }>;
-      };
-
-      if (!resp.ok) {
-        throw new Error(data.error || 'Failed to add Gmail administrator to server whitelist.');
-      }
 
       if (Array.isArray(data.whitelist)) {
         setAdminRoles(
@@ -805,12 +751,17 @@ export function AdminDashboard() {
               role: item.role,
               fullName: item.fullName || '',
               addedByEmail: item.addedByEmail,
+              inviteCode: item.inviteCode,
             }))
         );
       }
 
+      if (data.inviteCode) {
+        setLatestInviteNotice({ email: normalizedEmail, code: data.inviteCode });
+      }
+
       setRoleForm({ email: '', fullName: '', role: 'content_admin' });
-      showToast(`${normalizedEmail} added to the server admin whitelist!`);
+      showToast(`${normalizedEmail} added to the MongoDB admin whitelist!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to add administrator.';
       setWhitelistError(msg);
@@ -828,32 +779,18 @@ export function AdminDashboard() {
     setRevokingEmail(email);
     setWhitelistError(null);
     try {
-      const token = await getIdToken();
-      if (!token) {
-        throw new Error('Authentication session expired. Please sign in again.');
-      }
-
-      const resp = await fetch(`/api/admin/whitelist/${encodeURIComponent(email)}`, {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-
-      const data = (await resp.json().catch(() => ({}))) as {
-        error?: string;
+      const data = await apiFetch<{
         whitelist?: Array<{
           email: string;
           role: 'super_admin' | 'content_admin';
           fullName?: string;
           addedByEmail?: string;
+          inviteCode?: string;
           isDefaultOwner?: boolean;
         }>;
-      };
-
-      if (!resp.ok) {
-        throw new Error(data.error || 'Failed to revoke administrator from whitelist.');
-      }
+      }>(`/api/admin/whitelist/${encodeURIComponent(email)}`, {
+        method: 'DELETE',
+      });
 
       if (Array.isArray(data.whitelist)) {
         setAdminRoles(
@@ -864,6 +801,7 @@ export function AdminDashboard() {
               role: item.role,
               fullName: item.fullName || '',
               addedByEmail: item.addedByEmail,
+              inviteCode: item.inviteCode,
             }))
         );
       } else {
@@ -968,7 +906,7 @@ export function AdminDashboard() {
                 {[
                   { label: 'Registered Students', value: String(students.length) },
                   { label: 'Published Courses', value: String(courses.length) },
-                  { label: 'Active Enrolments', value: String(enrolments.filter((e) => e.status === 'active').length) },
+                  { label: 'Active Enrolments', value: String(adminEnrolments.filter((e) => e.status === 'active').length) },
                   { label: 'Verified Revenue', value: formatCurrencyBdt(verifiedRevenue) },
                 ].map((stat) => (
                   <div key={stat.label} className="editorial-card rounded-xl p-4 sm:p-5 min-w-0">
@@ -1200,7 +1138,7 @@ export function AdminDashboard() {
 
               {/* Mobile card layout */}
               <div className="md:hidden divide-y divide-slate-100">
-                {payments.map((p) => (
+                {adminPayments.map((p) => (
                   <div key={p.id} className="p-4 space-y-2.5 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -1211,7 +1149,14 @@ export function AdminDashboard() {
                     </div>
                     <div className="text-slate-800 font-medium break-words">{p.courseTitle}</div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
-                      <span>{p.method} · <span className="font-mono">{p.senderPhone}</span></span>
+                      <span>
+                        {p.method === 'bkash_manual'
+                          ? 'bKash (Send Money)'
+                          : p.method === 'nagad_manual'
+                          ? 'Nagad (Send Money)'
+                          : p.method}{' '}
+                        · <span className="font-mono">{p.senderPhone}</span>
+                      </span>
                       <span className="font-mono font-bold text-sm text-slate-900 tabular-nums">
                         {formatCurrencyBdt(p.amount)}
                       </span>
@@ -1256,7 +1201,7 @@ export function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {payments.map((p) => (
+                    {adminPayments.map((p) => (
                       <tr key={p.id}>
                         <td className="py-3 px-4">
                           <div className="font-semibold text-slate-900">{p.studentName}</div>
@@ -1264,7 +1209,13 @@ export function AdminDashboard() {
                         </td>
                         <td className="py-3 px-4">{p.courseTitle}</td>
                         <td className="py-3 px-4 text-xs">
-                          <div>{p.method}</div>
+                          <div className="font-medium text-slate-800">
+                            {p.method === 'bkash_manual'
+                              ? 'bKash (Send Money)'
+                              : p.method === 'nagad_manual'
+                              ? 'Nagad (Send Money)'
+                              : p.method}
+                          </div>
                           <div className="font-mono text-slate-500">{p.senderPhone}</div>
                         </td>
                         <td className="py-3 px-4 font-mono font-semibold">{p.transactionId}</td>
@@ -1297,6 +1248,11 @@ export function AdminDashboard() {
                   </tbody>
                 </table>
               </div>
+              {adminPayments.length === 0 && (
+                <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
+                  No manual payment submissions yet.
+                </div>
+              )}
             </div>
           )}
 
@@ -1323,7 +1279,7 @@ export function AdminDashboard() {
               {/* Mobile card layout */}
               <div className="md:hidden bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
                 {filteredStudents.map((st) => {
-                  const stEnrols = enrolments.filter((e) => e.userId === st.uid && e.status === 'active');
+                  const stEnrols = adminEnrolments.filter((e) => e.userId === st.uid && e.status === 'active');
                   return (
                     <div key={st.uid} className="p-4 space-y-1.5 text-xs">
                       <div className="flex items-start justify-between gap-2">
@@ -1357,7 +1313,7 @@ export function AdminDashboard() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredStudents.map((st) => {
-                      const stEnrols = enrolments.filter((e) => e.userId === st.uid && e.status === 'active');
+                      const stEnrols = adminEnrolments.filter((e) => e.userId === st.uid && e.status === 'active');
                       return (
                         <tr key={st.uid}>
                           <td className="py-3 px-4">
@@ -1844,12 +1800,15 @@ export function AdminDashboard() {
                         type="button"
                         onClick={async () => {
                           try {
-                            await updateDoc(doc(db, 'contact_messages', m.id), {
-                              status: m.status === 'resolved' ? 'new' : 'resolved',
+                            const nextStatus = m.status === 'resolved' ? 'new' : 'resolved';
+                            await apiFetch(`/api/admin/contacts/${encodeURIComponent(m.id)}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ status: nextStatus }),
                             });
+                            await loadAdminDashboardData();
                             showToast('Enquiry status updated.');
                           } catch (err) {
-                            handleFirestoreError(err, OperationType.UPDATE, `contact_messages/${m.id}`);
+                            showToast(err instanceof Error ? err.message : 'Failed to update enquiry.', 'error');
                           }
                         }}
                         className={`px-3 py-1.5 min-h-[32px] rounded-md font-semibold shrink-0 self-start cursor-pointer ${
@@ -1939,6 +1898,18 @@ export function AdminDashboard() {
                   {whitelistError && (
                     <div className="px-3.5 py-2.5 bg-red-50 border border-red-200 text-red-700 text-xs font-medium rounded-lg">
                       {whitelistError}
+                    </div>
+                  )}
+
+                  {latestInviteNotice && (
+                    <div className="px-3.5 py-3 bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs rounded-lg space-y-1">
+                      <div className="font-bold">Admin Invite Code Generated for {latestInviteNotice.email}</div>
+                      <p>
+                        Since this Gmail has not registered yet, share this one-time Invite Code for their registration:{' '}
+                        <span className="font-mono font-bold px-2 py-0.5 bg-white border border-emerald-300 rounded">
+                          {latestInviteNotice.code}
+                        </span>
+                      </p>
                     </div>
                   )}
 

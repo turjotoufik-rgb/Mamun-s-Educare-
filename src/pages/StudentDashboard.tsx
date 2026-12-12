@@ -11,9 +11,8 @@ import {
   LogOut,
   User as UserIcon,
 } from 'lucide-react';
-import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { CourseCard } from '../components/CourseCard';
 import { CountdownStrip } from '../components/CountdownStrip';
 import { formatCurrencyBdt, GROUP_LABELS, safeExternalUrl } from '../lib/i18n';
@@ -27,9 +26,10 @@ export function StudentDashboard() {
     user,
     userProfile,
     adminRole,
-    signInWithGoogle,
+    openAuthModal,
     logout,
     saveUserProfile,
+    refreshStudentData,
     courses,
     enrolments,
     payments,
@@ -82,15 +82,23 @@ export function StudentDashboard() {
         </h1>
         <p className="text-sm text-slate-600">
           {locale === 'bn'
-            ? 'আপনার ভর্তি হওয়া কোর্স, মডেল টেস্ট লিংক, PDF রিসোর্স ও পেমেন্ট তথ্য দেখতে গুগল অ্যাকাউন্ট দিয়ে লগইন করুন।'
-            : 'Sign in with Google to track enrolled courses, exam links, study PDFs, and personalized recommendations.'}
+            ? 'আপনার ভর্তি হওয়া কোর্স, মডেল টেস্ট লিংক, PDF রিসোর্স ও পেমেন্ট তথ্য দেখতে আপনার অ্যাকাউন্ট দিয়ে লগইন করুন।'
+            : 'Sign in with your email and password to track enrolled courses, exam links, study PDFs, and personalized recommendations.'}
         </p>
-        <button
-          onClick={signInWithGoogle}
-          className="px-6 py-3 bg-navy-900 hover:bg-navy-800 text-white text-sm font-semibold rounded-xl cursor-pointer"
-        >
-          {locale === 'bn' ? 'গুগল দিয়ে লগইন করুন' : 'Sign In with Google'}
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            onClick={() => openAuthModal('login')}
+            className="px-6 py-3 bg-navy-900 hover:bg-navy-800 text-white text-sm font-semibold rounded-xl cursor-pointer"
+          >
+            {locale === 'bn' ? 'লগইন করুন' : 'Sign In'}
+          </button>
+          <button
+            onClick={() => openAuthModal('register')}
+            className="px-6 py-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-semibold rounded-xl cursor-pointer"
+          >
+            {locale === 'bn' ? 'নতুন অ্যাকাউন্ট খুলুন' : 'Create Account'}
+          </button>
+        </div>
       </div>
     );
   }
@@ -149,20 +157,24 @@ export function StudentDashboard() {
 
   const updateProgress = async (enrolmentId: string, progressPercent: number) => {
     try {
-      await updateDoc(doc(db, 'enrolments', enrolmentId), {
-        progressPercent,
-        updatedAt: serverTimestamp(),
+      await apiFetch(`/api/student/enrolments/${encodeURIComponent(enrolmentId)}/progress`, {
+        method: 'PATCH',
+        body: JSON.stringify({ progressPercent }),
       });
+      await refreshStudentData();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `enrolments/${enrolmentId}`);
+      showToast(err instanceof Error ? err.message : 'Unable to update progress.', 'error');
     }
   };
 
   const markNotificationRead = async (notifId: string) => {
     try {
-      await updateDoc(doc(db, 'notifications', notifId), { isRead: true });
+      await apiFetch(`/api/student/notifications/${encodeURIComponent(notifId)}/read`, {
+        method: 'PATCH',
+      });
+      await refreshStudentData();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `notifications/${notifId}`);
+      showToast(err instanceof Error ? err.message : 'Unable to update notification.', 'error');
     }
   };
 
@@ -173,15 +185,15 @@ export function StudentDashboard() {
       return;
     }
     try {
-      const snap = await getDoc(doc(db, 'material_secrets', materialId));
-      const safeSecret = snap.exists() ? safeExternalUrl(snap.data().downloadUrl) : undefined;
+      const data = await apiFetch<{ downloadUrl?: string }>(`/api/materials/${encodeURIComponent(materialId)}/secret`);
+      const safeSecret = safeExternalUrl(data.downloadUrl);
       if (safeSecret) {
         window.open(safeSecret, '_blank', 'noopener,noreferrer');
       } else {
         showToast('Download URL not yet attached.', 'error');
       }
-    } catch {
-      showToast('Unable to open course resource.', 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to open course resource.', 'error');
     }
   };
 
@@ -604,7 +616,14 @@ export function StudentDashboard() {
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
-                      <span>{p.method} · <span className="font-mono">{p.transactionId}</span></span>
+                      <span>
+                        {p.method === 'bkash_manual'
+                          ? 'bKash (Send Money)'
+                          : p.method === 'nagad_manual'
+                          ? 'Nagad (Send Money)'
+                          : p.method}{' '}
+                        · <span className="font-mono">{p.transactionId}</span>
+                      </span>
                       <span className="font-mono font-bold text-sm text-slate-900 tabular-nums">
                         {formatCurrencyBdt(p.amount)}
                       </span>
@@ -629,7 +648,13 @@ export function StudentDashboard() {
                     {payments.map((p) => (
                       <tr key={p.id}>
                         <td className="py-3 px-4 font-medium text-slate-900">{p.courseTitle}</td>
-                        <td className="py-3 px-4 text-xs text-slate-600">{p.method}</td>
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          {p.method === 'bkash_manual'
+                            ? 'bKash (Send Money)'
+                            : p.method === 'nagad_manual'
+                            ? 'Nagad (Send Money)'
+                            : p.method}
+                        </td>
                         <td className="py-3 px-4 font-mono text-xs">{p.transactionId}</td>
                         <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums">
                           {formatCurrencyBdt(p.amount)}

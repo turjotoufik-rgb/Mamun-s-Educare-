@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -13,14 +13,12 @@ import {
   HelpCircle,
   Lock,
   MessageCircle,
-  ShieldCheck,
   UserCheck,
   Users,
 } from 'lucide-react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
 import { UniversityCrest } from '../components/UniversityCrest';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import {
   DEFAULT_BKASH_NUMBER,
   DEFAULT_FACEBOOK_URL,
@@ -41,29 +39,21 @@ export function CourseDetailPage() {
     userProfile,
     enrolments,
     siteSettings,
-    usingStarterPreview,
-    signInWithGoogle,
-    getIdToken,
+    mongoConfigured,
+    openAuthModal,
+    refreshStudentData,
     showToast,
   } = usePlatform();
 
   const course = courses.find((c) => c.slug === selectedCourseSlug) || courses[0];
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [payMethod, setPayMethod] = useState<'bkash_manual' | 'nagad_manual' | 'sslcommerz'>('bkash_manual');
+  const [payMethod, setPayMethod] = useState<'bkash_manual' | 'nagad_manual'>('bkash_manual');
   const [senderPhone, setSenderPhone] = useState('');
   const [trxId, setTrxId] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [gatewayStatus, setGatewayStatus] = useState<{ sslcommerzConfigured: boolean } | null>(null);
-  const [copiedNumber, setCopiedNumber] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<'bkash' | 'nagad' | null>(null);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
-
-  useEffect(() => {
-    fetch('/api/payments/gateway-status')
-      .then((r) => r.json())
-      .then((d) => setGatewayStatus(d))
-      .catch(() => setGatewayStatus({ sslcommerzConfigured: false }));
-  }, []);
 
   if (!course) {
     return (
@@ -98,117 +88,65 @@ export function CourseDetailPage() {
   const activeWhatsapp = (siteSettings.whatsappNumber || DEFAULT_WHATSAPP_NUMBER).replace(/[^0-9]/g, '');
   const merchantNumber = payMethod === 'bkash_manual' ? activeBkash : activeNagad;
 
-  const copyMerchantNumber = async () => {
-    if (!merchantNumber) return;
+  const copyNumber = async (target: 'bkash' | 'nagad', value: string) => {
+    if (!value) return;
     try {
-      await navigator.clipboard.writeText(merchantNumber);
-      setCopiedNumber(true);
-      setTimeout(() => setCopiedNumber(false), 1800);
+      await navigator.clipboard.writeText(value);
+      setCopiedTarget(target);
+      setTimeout(() => setCopiedTarget((prev) => (prev === target ? null : prev)), 1800);
     } catch {
       // Ignore clipboard permission failure
     }
   };
 
+  const openManualCheckout = () => {
+    if (!senderPhone && userProfile?.phone) {
+      setSenderPhone(userProfile.phone);
+    }
+    setCheckoutOpen(true);
+  };
+
   const handleManualCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
-      await signInWithGoogle();
-      return;
-    }
-    if (payMethod === 'sslcommerz') {
-      setSubmitting(true);
-      try {
-        const token = await getIdToken();
-        const res = await fetch('/api/payments/sslcommerz/init', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            amount: course.discountedPrice,
-            transactionId: `SSL_${Date.now()}_${user.uid.slice(0, 6)}`,
-            courseTitle: course.titleEn,
-            customerName: userProfile?.fullName || user.displayName || 'Student',
-            customerEmail: user.email,
-            customerPhone: senderPhone || userProfile?.phone || '01700000000',
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showToast(data.error || 'Online gateway not yet active.', 'error');
-        } else if (typeof data.gatewayPageUrl === 'string' && data.gatewayPageUrl.startsWith('https://')) {
-          window.location.href = data.gatewayPageUrl;
-        }
-      } catch {
-        showToast('Unable to initiate gateway payment.', 'error');
-      } finally {
-        setSubmitting(false);
-      }
+      openAuthModal('login');
       return;
     }
 
-    if (usingStarterPreview) {
+    if (!mongoConfigured) {
       showToast(
         locale === 'bn'
-          ? 'কোর্স ক্যাটালগ সক্রিয় হতে অ্যাডমিন প্যানেল থেকে একবার ইনিশিয়ালাইজ করতে হবে।'
-          : 'Online checkout activates once the Admin initializes the starter catalog.',
+          ? 'ডেটাবেজ এখনো সংযুক্ত হয়নি। অনুগ্রহ করে অ্যাডমিন সেটিংস যাচাই করুন অথবা WhatsApp (01861-265234)-এ যোগাযোগ করুন।'
+          : 'Database is not connected yet. Set MONGODB_URI or send payment screenshot on WhatsApp (01861-265234).',
         'error'
       );
       return;
     }
 
     const cleanTrx = trxId.trim().toUpperCase();
-    const cleanPhone = senderPhone.trim();
-    if (cleanTrx.length < 5 || cleanPhone.length < 10) {
+    const cleanPhone = senderPhone.replace(/[\s-]/g, '').trim();
+    if (cleanTrx.length < 5 || cleanPhone.length < 11) {
       showToast(
         locale === 'bn'
-          ? 'সঠিক প্রেরক মোবাইল নম্বর এবং ট্রানজেকশন আইডি (TrxID) লিখুন।'
-          : 'Please enter a valid sender phone number and Transaction ID.',
+          ? 'সঠিক ১১ ডিজিটের প্রেরক মোবাইল নম্বর এবং ট্রানজেকশন আইডি (TrxID) লিখুন।'
+          : 'Please enter a valid 11-digit sender mobile number and Transaction ID (TrxID).',
         'error'
       );
       return;
     }
 
     setSubmitting(true);
-    const enrolmentId = `${user.uid}_${course.id}`;
-    const paymentId = `pay_${user.uid.slice(0, 8)}_${Date.now()}`;
-
     try {
-      const now = serverTimestamp();
-      if (!enrolment) {
-        await setDoc(doc(db, 'enrolments', enrolmentId), {
-          id: enrolmentId,
-          userId: user.uid,
-          studentName: userProfile?.fullName || user.displayName || 'Student',
-          studentEmail: user.email || '',
+      await apiFetch('/api/enrolments/manual-payment', {
+        method: 'POST',
+        body: JSON.stringify({
           courseId: course.id,
-          courseTitle: course.titleEn,
-          status: 'pending',
-          progressPercent: 0,
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-
-      await setDoc(doc(db, 'payments', paymentId), {
-        id: paymentId,
-        userId: user.uid,
-        studentName: userProfile?.fullName || user.displayName || 'Student',
-        studentEmail: user.email || '',
-        courseId: course.id,
-        courseTitle: course.titleEn,
-        enrolmentId,
-        transactionId: cleanTrx,
-        method: payMethod,
-        amount: course.discountedPrice,
-        currency: 'BDT',
-        senderPhone: cleanPhone,
-        status: 'pending',
-        createdAt: now,
-        updatedAt: now,
+          method: payMethod,
+          senderPhone: cleanPhone,
+          transactionId: cleanTrx,
+        }),
       });
-
+      await refreshStudentData();
       setCheckoutOpen(false);
       setTrxId('');
       showToast(
@@ -217,7 +155,7 @@ export function CourseDetailPage() {
           : 'Payment submitted! Your enrolment will activate once verified by Admin.'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `payments/${paymentId}`);
+      showToast(err instanceof Error ? err.message : 'Payment submission failed.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -353,35 +291,95 @@ export function CourseDetailPage() {
                   <span>{locale === 'bn' ? 'ড্যাশবোর্ড থেকে ক্লাস ও PDF দেখুন' : 'Access Course in Dashboard'}</span>
                 </button>
               ) : isEnrolledPending ? (
-                <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs font-medium text-center">
-                  {locale === 'bn'
-                    ? 'আপনার পেমেন্ট যাচাইয়ের জন্য অপেক্ষমাণ রয়েছে।'
-                    : 'Your payment is pending admin verification.'}
+                <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-xs font-medium text-center space-y-1.5">
+                  <div>
+                    {locale === 'bn'
+                      ? 'আপনার ম্যানুয়াল পেমেন্ট যাচাইয়ের জন্য অপেক্ষমাণ রয়েছে।'
+                      : 'Your manual payment is pending admin verification.'}
+                  </div>
+                  <div className="text-[11px] text-amber-800">
+                    {locale === 'bn'
+                      ? 'দ্রুত কনফার্ম করতে সেন্ড মানির স্ক্রিনশট WhatsApp (01861-265234)-এ পাঠান।'
+                      : 'Send your Send Money screenshot on WhatsApp (01861-265234) for faster approval.'}
+                  </div>
                 </div>
               ) : (
-                <button
-                  onClick={() => {
-                    if (!user) {
-                      signInWithGoogle();
-                    } else {
-                      setCheckoutOpen(true);
-                    }
-                  }}
-                  disabled={course.enrolmentStatus === 'closed'}
-                  className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  <CreditCard className="w-4 h-4" />
-                  <span>
-                    {course.enrolmentStatus === 'closed'
-                      ? locale === 'bn'
-                        ? 'ভর্তি বন্ধ আছে'
-                        : 'Enrolment Closed'
-                      : locale === 'bn'
-                      ? 'এখনই ভর্তি হোন ও পেমেন্ট করুন'
-                      : 'Enrol & Proceed to Payment'}
-                  </span>
-                </button>
+                <>
+                  {enrolment?.status === 'cancelled' && (
+                    <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs">
+                      {locale === 'bn'
+                        ? 'পূর্বের পেমেন্ট তথ্য যাচাই করা যায়নি। সঠিক TrxID দিয়ে আবার সাবমিট করুন।'
+                        : 'Your previous payment could not be verified. Please submit a valid TrxID below.'}
+                    </div>
+                  )}
+                  <button
+                    onClick={() => {
+                      if (!user) {
+                        openAuthModal('login');
+                      } else {
+                        openManualCheckout();
+                      }
+                    }}
+                    disabled={course.enrolmentStatus === 'closed'}
+                    className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <CreditCard className="w-4 h-4" />
+                    <span>
+                      {course.enrolmentStatus === 'closed'
+                        ? locale === 'bn'
+                          ? 'ভর্তি বন্ধ আছে'
+                          : 'Enrolment Closed'
+                        : locale === 'bn'
+                        ? 'ভর্তি হোন · ম্যানুয়াল পেমেন্ট (bKash / Nagad)'
+                        : 'Enrol · Manual Payment (bKash / Nagad)'}
+                    </span>
+                  </button>
+                </>
               )}
+
+              {/* Direct Manual Payment Numbers Card */}
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                <div className="font-bold text-slate-900">
+                  {locale === 'bn'
+                    ? 'ম্যানুয়াল পেমেন্ট নম্বর (Send Money)'
+                    : 'Manual Payment Numbers (Send Money)'}
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-2">
+                    <span className="font-semibold text-pink-700">bKash</span>
+                    <div className="inline-flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-900">{activeBkash}</span>
+                      <button
+                        type="button"
+                        onClick={() => copyNumber('bkash', activeBkash)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                      >
+                        {copiedTarget === 'bkash' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedTarget === 'bkash' ? (locale === 'bn' ? 'কপি' : 'Copied') : locale === 'bn' ? 'কপি' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-2">
+                    <span className="font-semibold text-orange-700">Nagad</span>
+                    <div className="inline-flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-900">{activeNagad}</span>
+                      <button
+                        type="button"
+                        onClick={() => copyNumber('nagad', activeNagad)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                      >
+                        {copiedTarget === 'nagad' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedTarget === 'nagad' ? (locale === 'bn' ? 'কপি' : 'Copied') : locale === 'bn' ? 'কপি' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {locale === 'bn'
+                    ? '১) বিকাশ বা নগদে নির্ধারিত ফি সেন্ড মানি করে উপরে ক্লিক করে TrxID সাবমিট করুন অথবা ২) স্ক্রিনশট WhatsApp (01861-265234) / মেসেঞ্জারে পাঠান।'
+                    : '1) Send Money via bKash or Nagad and submit TrxID above, or 2) send the screenshot via WhatsApp (01861-265234) or Messenger.'}
+                </p>
+              </div>
 
               {course.courseNotice && (
                 <p className="text-xs text-slate-500 border-t border-slate-100 pt-3 leading-relaxed">
@@ -510,14 +508,21 @@ export function CourseDetailPage() {
         </div>
       </div>
 
-      {/* Payment Modal */}
+      {/* Manual Payment Modal */}
       {checkoutOpen && (
         <div className="fixed inset-0 z-50 bg-navy-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-4 sm:p-6 space-y-4 sm:space-y-5 max-h-[92dvh] overflow-y-auto shadow-2xl">
             <div className="flex items-center justify-between gap-3">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                {locale === 'bn' ? 'কোর্স ভর্তি ও পেমেন্ট' : 'Course Enrolment & Payment'}
-              </h2>
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                  {locale === 'bn' ? 'ম্যানুয়াল পেমেন্ট ও ভর্তি ফর্ম' : 'Manual Payment & Enrolment'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {locale === 'bn'
+                    ? 'বিকাশ বা নগদ সেন্ড মানি করে TrxID সাবমিট করুন'
+                    : 'Send Money via bKash or Nagad and submit your TrxID'}
+                </p>
+              </div>
               <button
                 onClick={() => setCheckoutOpen(false)}
                 className="px-2.5 py-1.5 text-xs sm:text-sm text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
@@ -533,184 +538,157 @@ export function CourseDetailPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   setPayMethod('bkash_manual');
-                  setCopiedNumber(false);
+                  setCopiedTarget(null);
                 }}
-                className={`py-2.5 px-3 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                className={`py-2.5 px-3 min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg border cursor-pointer transition-colors ${
                   payMethod === 'bkash_manual'
                     ? 'bg-pink-50 border-pink-600 text-pink-800'
                     : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
                 }`}
               >
-                bKash (Manual)
+                bKash (Send Money)
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setPayMethod('nagad_manual');
-                  setCopiedNumber(false);
+                  setCopiedTarget(null);
                 }}
-                className={`py-2.5 px-3 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                className={`py-2.5 px-3 min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg border cursor-pointer transition-colors ${
                   payMethod === 'nagad_manual'
                     ? 'bg-orange-50 border-orange-600 text-orange-800'
                     : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
                 }`}
               >
-                Nagad (Manual)
-              </button>
-              <button
-                type="button"
-                onClick={() => setPayMethod('sslcommerz')}
-                className={`py-2.5 px-3 min-h-[40px] text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
-                  payMethod === 'sslcommerz'
-                    ? 'bg-blue-50 border-blue-600 text-blue-800'
-                    : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
-                }`}
-              >
-                SSLCOMMERZ
+                Nagad (Send Money)
               </button>
             </div>
 
             <form onSubmit={handleManualCheckout} className="space-y-4">
-              {payMethod === 'sslcommerz' ? (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-700 space-y-2">
-                  <div className="flex items-center gap-2 font-semibold text-slate-900">
-                    <ShieldCheck className="w-4 h-4 text-blue-600" />
-                    <span>SSLCOMMERZ Online Checkout</span>
-                  </div>
-                  {gatewayStatus?.sslcommerzConfigured ? (
-                    <p>
-                      {locale === 'bn'
-                        ? 'আপনাকে নিরাপদ পেমেন্ট গেটওয়ে পেজে নিয়ে যাওয়া হবে।'
-                        : 'You will be redirected to the verified SSLCOMMERZ payment gateway.'}
-                    </p>
-                  ) : (
-                    <p className="text-amber-800">
-                      {locale === 'bn'
-                        ? 'অনলাইন গেটওয়ে মার্চেন্ট কী এখনো যুক্ত করা হয়নি। এখনই ভর্তির জন্য অনুগ্রহ করে bKash বা Nagad ম্যানুয়াল ভেরিফিকেশন ব্যবহার করুন।'
-                        : 'Live SSLCOMMERZ merchant credentials are not yet configured. Please use bKash or Nagad manual verification to enrol immediately.'}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <div className="p-4 bg-navy-900 text-white rounded-xl space-y-3 text-xs sm:text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-slate-300">
-                        {payMethod === 'bkash_manual'
+              <div className="p-4 bg-navy-900 text-white rounded-xl space-y-3 text-xs sm:text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-300">
+                    {payMethod === 'bkash_manual'
+                      ? locale === 'bn'
+                        ? '১) বিকাশ সেন্ড মানি নম্বর:'
+                        : '1) bKash Send Money Number:'
+                      : locale === 'bn'
+                      ? '১) নগদ সেন্ড মানি নম্বর:'
+                      : '1) Nagad Send Money Number:'}
+                  </span>
+                  <div className="inline-flex items-center gap-2">
+                    <span className="font-mono font-bold text-gold-400 text-sm sm:text-base">{merchantNumber}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyNumber(payMethod === 'bkash_manual' ? 'bkash' : 'nagad', merchantNumber)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white rounded cursor-pointer"
+                    >
+                      {copiedTarget === (payMethod === 'bkash_manual' ? 'bkash' : 'nagad') ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>
+                        {copiedTarget === (payMethod === 'bkash_manual' ? 'bkash' : 'nagad')
                           ? locale === 'bn'
-                            ? 'বিকাশ (সেন্ড মানি):'
-                            : 'bKash (Send Money):'
+                            ? 'কপি হয়েছে'
+                            : 'Copied'
                           : locale === 'bn'
-                          ? 'নগদ (সেন্ড মানি):'
-                          : 'Nagad (Send Money):'}
+                          ? 'কপি'
+                          : 'Copy'}
                       </span>
-                      <div className="inline-flex items-center gap-2">
-                        <span className="font-mono font-bold text-gold-400">{merchantNumber}</span>
-                        <button
-                          type="button"
-                          onClick={copyMerchantNumber}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white rounded cursor-pointer"
-                        >
-                          {copiedNumber ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedNumber ? (locale === 'bn' ? 'কপি হয়েছে' : 'Copied') : locale === 'bn' ? 'কপি' : 'Copy'}</span>
-                        </button>
-                      </div>
-                    </div>
+                    </button>
+                  </div>
+                </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-white/10 text-[11px] text-slate-300">
-                      <div>
-                        bKash (Send Money): <span className="font-mono font-semibold text-white">{activeBkash}</span>
-                      </div>
-                      <div>
-                        Nagad (Send Money): <span className="font-mono font-semibold text-white">{activeNagad}</span>
-                      </div>
-                    </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-white/10 text-[11px] text-slate-300">
+                  <div>
+                    bKash (Send Money): <span className="font-mono font-semibold text-white">{activeBkash}</span>
+                  </div>
+                  <div>
+                    Nagad (Send Money): <span className="font-mono font-semibold text-white">{activeNagad}</span>
+                  </div>
+                </div>
 
-                    <p className="text-slate-300 leading-relaxed text-xs">
+                <p className="text-slate-300 leading-relaxed text-xs">
+                  {locale === 'bn'
+                    ? siteSettings.paymentInstructionsBn
+                    : siteSettings.paymentInstructionsEn}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href={`https://wa.me/${activeWhatsapp}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
                       {locale === 'bn'
-                        ? siteSettings.paymentInstructionsBn
-                        : siteSettings.paymentInstructionsEn}
-                    </p>
+                        ? 'WhatsApp-এ স্ক্রিনশট পাঠান (01861-265234)'
+                        : 'Send Screenshot on WhatsApp'}
+                    </span>
+                  </a>
+                  <a
+                    href={safeExternalUrl(siteSettings.facebookUrl || DEFAULT_FACEBOOK_URL)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {locale === 'bn' ? "Mamun's EduCare মেসেঞ্জার" : "Mamun's EduCare Messenger"}
+                    </span>
+                  </a>
+                </div>
+              </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <a
-                        href={`https://wa.me/${activeWhatsapp}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {locale === 'bn'
-                            ? 'WhatsApp-এ স্ক্রিনশট পাঠান (01861-265234)'
-                            : 'Send Screenshot on WhatsApp'}
-                        </span>
-                      </a>
-                      <a
-                        href={safeExternalUrl(siteSettings.facebookUrl || DEFAULT_FACEBOOK_URL)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {locale === 'bn' ? "Mamun's EduCare মেসেঞ্জার" : "Mamun's EduCare Messenger"}
-                        </span>
-                      </a>
-                    </div>
-                  </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {locale === 'bn' ? '২) যে নম্বর থেকে টাকা পাঠিয়েছেন (Sender Mobile)' : '2) Sender Mobile Number'}
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={senderPhone}
+                  onChange={(e) => setSenderPhone(e.target.value)}
+                  placeholder="01XXXXXXXXX"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {locale === 'bn' ? 'প্রেরক মোবাইল নম্বর' : 'Sender Mobile Number'}
-                    </label>
-                    <input
-                      type="tel"
-                      required
-                      value={senderPhone}
-                      onChange={(e) => setSenderPhone(e.target.value)}
-                      placeholder="01XXXXXXXXX"
-                      className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {locale === 'bn' ? 'ট্রানজেকশন আইডি (TrxID)' : 'Transaction ID (TrxID)'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={trxId}
-                      onChange={(e) => setTrxId(e.target.value)}
-                      placeholder="e.g. BKA9X21K8M"
-                      className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
-                    />
-                  </div>
-                </>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {locale === 'bn' ? '৩) ট্রানজেকশন আইডি (TrxID)' : '3) Transaction ID (TrxID)'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={trxId}
+                  onChange={(e) => setTrxId(e.target.value)}
+                  placeholder="e.g. BKA9X21K8M"
+                  className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                />
+              </div>
 
               <button
                 type="submit"
-                disabled={submitting || (payMethod === 'sslcommerz' && !gatewayStatus?.sslcommerzConfigured)}
+                disabled={submitting}
                 className="w-full py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-colors cursor-pointer"
               >
                 {submitting
                   ? locale === 'bn'
-                    ? 'জমা হচ্ছে...'
+                    ? 'সাবমিট হচ্ছে...'
                     : 'Submitting...'
-                  : payMethod === 'sslcommerz'
-                  ? locale === 'bn'
-                    ? 'অনলাইনে পেমেন্ট করুন'
-                    : 'Pay via SSLCOMMERZ'
                   : locale === 'bn'
                   ? 'পেমেন্ট তথ্য সাবমিট করুন'
-                  : 'Submit Payment for Verification'}
+                  : 'Submit Manual Payment'}
               </button>
             </form>
           </div>

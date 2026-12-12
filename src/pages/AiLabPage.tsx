@@ -23,18 +23,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-} from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { createPcmPlayer, startMicCapture, type MicCaptureHandle, type PcmPlayerHandle } from '../lib/liveAudio';
 import { MarkdownBlock } from '../components/MarkdownBlock';
 import type { AiModelChoice, AiSessionMode, SavedAiSession } from '../types/platform';
@@ -114,7 +104,7 @@ export function AiLabPage() {
     getIdToken,
     navigate,
     showToast,
-    signInWithGoogle,
+    openAuthModal,
     courses,
     universities,
     admissionUnits,
@@ -141,61 +131,67 @@ export function AiLabPage() {
     }
   };
 
-  // Saved sessions from Firestore (/users/{uid}/ai_sessions)
+  // Saved sessions from MongoDB (/api/ai/sessions)
   const [savedSessions, setSavedSessions] = useState<SavedAiSession[]>([]);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!user || !user.emailVerified) {
+  const loadSavedSessions = async () => {
+    if (!user) {
       setSavedSessions([]);
       return;
     }
-    const q = query(collection(db, 'users', user.uid, 'ai_sessions'), orderBy('updatedAt', 'desc'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => setSavedSessions(snap.docs.map((d) => d.data() as SavedAiSession)),
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/ai_sessions`)
-    );
-    return () => unsub();
+    try {
+      const data = await apiFetch<{ sessions: SavedAiSession[] }>('/api/ai/sessions');
+      setSavedSessions(Array.isArray(data.sessions) ? data.sessions : []);
+    } catch {
+      // Ignore transient load error
+    }
+  };
+
+  useEffect(() => {
+    loadSavedSessions();
   }, [user]);
 
   const saveToLibrary = async (mode: AiSessionMode, title: string, summary: string, model?: string) => {
-    if (!user || !user.emailVerified) {
+    if (!user) {
       showToast(
-        locale === 'bn' ? 'নোট সংরক্ষণ করতে গুগল দিয়ে সাইন ইন করুন।' : 'Sign in with Google to save sessions to your library.',
+        locale === 'bn' ? 'নোট সংরক্ষণ করতে লগইন করুন।' : 'Sign in to save sessions to your library.',
         'error'
       );
+      openAuthModal('login');
       return;
     }
     const cleanTitle = title.trim().slice(0, 175) || 'AI Study Session';
     const cleanSummary = summary.trim().slice(0, 9900);
     if (!cleanSummary) return;
 
-    const id = `ais_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     try {
-      await setDoc(doc(db, 'users', user.uid, 'ai_sessions', id), {
-        id,
-        userId: user.uid,
-        mode,
-        title: cleanTitle,
-        summary: cleanSummary,
-        ...(model ? { model } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const data = await apiFetch<{ session: SavedAiSession }>('/api/ai/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode,
+          title: cleanTitle,
+          summary: cleanSummary,
+          ...(model ? { model } : {}),
+        }),
       });
+      if (data.session) {
+        setSavedSessions((prev) => [data.session, ...prev]);
+      }
       showToast(locale === 'bn' ? 'স্টাডি লাইব্রেরিতে সংরক্ষিত হয়েছে!' : 'Saved to your Study Library!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/ai_sessions/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to save study session.', 'error');
     }
   };
 
   const deleteSavedSession = async (sessionId: string) => {
     if (!user) return;
     try {
-      await deleteDoc(doc(db, 'users', user.uid, 'ai_sessions', sessionId));
+      await apiFetch(`/api/ai/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+      setSavedSessions((prev) => prev.filter((s) => s.id !== sessionId));
       showToast(locale === 'bn' ? 'সেশন মুছে ফেলা হয়েছে।' : 'Session deleted.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/ai_sessions/${sessionId}`);
+      showToast(err instanceof Error ? err.message : 'Failed to delete session.', 'error');
     }
   };
 
@@ -695,7 +691,7 @@ export function AiLabPage() {
 
             {!user && (
               <button
-                onClick={signInWithGoogle}
+                onClick={() => openAuthModal('login')}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-gold-400 hover:bg-gold-500 text-navy-950 text-xs font-bold rounded-xl shrink-0 cursor-pointer"
               >
                 <Save className="w-4 h-4" />
@@ -1631,15 +1627,15 @@ export function AiLabPage() {
               <div className="text-xs text-slate-600 space-y-3">
                 <p>
                   {locale === 'bn'
-                    ? 'গুগল অ্যাকাউন্ট দিয়ে সাইন ইন করলে আপনার এআই চ্যাট, ডকুমেন্ট নোট, অনুবাদ এবং রিসার্চ রিপোর্ট এখানে সংরক্ষিত থাকবে।'
-                    : 'Sign in with Google to save and revisit your AI study notes, document summaries, and transcripts across sessions.'}
+                    ? 'আপনার অ্যাকাউন্ট দিয়ে লগইন করলে এআই চ্যাট, ডকুমেন্ট নোট, অনুবাদ এবং রিসার্চ রিপোর্ট এখানে সংরক্ষিত থাকবে।'
+                    : 'Sign in to save and revisit your AI study notes, document summaries, and transcripts across sessions.'}
                 </p>
                 <button
                   type="button"
-                  onClick={signInWithGoogle}
+                  onClick={() => openAuthModal('login')}
                   className="w-full py-2 bg-navy-900 text-white text-xs font-semibold rounded-lg cursor-pointer"
                 >
-                  {locale === 'bn' ? 'গুগল সাইন ইন' : 'Sign In with Google'}
+                  {locale === 'bn' ? 'লগইন করুন' : 'Sign In'}
                 </button>
               </div>
             ) : savedSessions.length === 0 ? (

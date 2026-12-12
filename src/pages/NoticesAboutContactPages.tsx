@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { ExternalLink, Facebook, Mail, MessageCircle, Phone, Send, Youtube } from 'lucide-react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 import { DEFAULT_FACEBOOK_URL, DEFAULT_SUPPORT_PHONE, GENERATED_IMAGES } from '../lib/seedData';
 import { GROUP_LABELS, safeExternalUrl } from '../lib/i18n';
 
@@ -195,17 +194,16 @@ export function ContactPage() {
     e.preventDefault();
     if (!name.trim() || !email.trim() || !subject.trim() || !message.trim()) return;
     setSending(true);
-    const id = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     try {
-      await setDoc(doc(db, 'contact_messages', id), {
-        id,
-        name: name.trim().slice(0, 120),
-        email: email.trim().slice(0, 200),
-        phone: phone.trim().slice(0, 40),
-        subject: subject.trim().slice(0, 200),
-        message: message.trim().slice(0, 2000),
-        status: 'new',
-        createdAt: serverTimestamp(),
+      await apiFetch('/api/contact', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim().slice(0, 120),
+          email: email.trim().slice(0, 200),
+          phone: phone.trim().slice(0, 40),
+          subject: subject.trim().slice(0, 200),
+          message: message.trim().slice(0, 2000),
+        }),
       });
       setSent(true);
       setName('');
@@ -215,7 +213,7 @@ export function ContactPage() {
       setMessage('');
       showToast(locale === 'bn' ? 'আপনার বার্তা পাঠানো হয়েছে!' : 'Your enquiry has been submitted!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `contact_messages/${id}`);
+      showToast(err instanceof Error ? err.message : 'Failed to send message.', 'error');
     } finally {
       setSending(false);
     }

@@ -5,7 +5,7 @@ import { t } from '../lib/i18n';
 import type { RouteName } from '../types/platform';
 
 export function Navbar() {
-  const { locale, setLocale, route, navigate, user, adminRole, signInWithGoogle } = usePlatform();
+  const { locale, setLocale, route, navigate, user, adminRole, openAuthModal } = usePlatform();
   const copy = t(locale);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -29,7 +29,7 @@ export function Navbar() {
       handleNav('dashboard');
       return;
     }
-    signInWithGoogle();
+    openAuthModal('login');
   };
 
   const primaryLabel = user ? copy.navDashboard : copy.signIn;

@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import { ExternalLink, Play, RefreshCw, Search, X, Youtube } from 'lucide-react';
-import { doc, setDoc } from 'firebase/firestore';
 import { usePlatform } from '../context/PlatformContext';
-import { db } from '../lib/firebase';
+import { apiFetch } from '../lib/api';
 
 export function VideosPage() {
-  const { locale, youtubeVideos, adminRole, getIdToken, showToast } = usePlatform();
+  const { locale, youtubeVideos, adminRole, getIdToken, refreshCatalog, showToast } = usePlatform();
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [search, setSearch] = useState('');
@@ -55,27 +54,11 @@ export function VideosPage() {
       }
 
       if (adminRole) {
-        for (const v of data.videos) {
-          const id = `yt_${v.youtubeVideoId}`;
-          await setDoc(
-            doc(db, 'youtube_videos', id),
-            {
-              id,
-              youtubeVideoId: v.youtubeVideoId,
-              title: v.title,
-              description: v.description || '',
-              thumbnailUrl: v.thumbnailUrl,
-              publishedAt: v.publishedAt,
-              universityTag: v.universityTag || 'Admission',
-              subjectTag: 'Lecture',
-              targetGroup: 'all',
-              isFeatured: false,
-              isHidden: false,
-              source: 'api_sync',
-            },
-            { merge: true }
-          );
-        }
+        await apiFetch('/api/admin/videos/sync', {
+          method: 'POST',
+          body: JSON.stringify({ videos: data.videos }),
+        });
+        await refreshCatalog();
         showToast(locale === 'bn' ? `${data.videos.length}টি ভিডিও সিঙ্ক হয়েছে!` : `Synced ${data.videos.length} videos!`);
       }
     } catch {
